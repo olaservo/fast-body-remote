@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>fast-body remote</title>
+  <link rel="icon" href="public/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="style.css" />
+
+  <!-- Theme bootstrap: the host passes ?theme=dark|light when it iframes us. -->
+  <script>
+    (function () {
+      var t = new URLSearchParams(location.search).get("theme");
+      if (t !== "dark" && t !== "light") t = matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
+
+  <!-- HF OAuth wiring. With `hf_oauth: true`, HF substitutes these placeholders
+       when serving the file. Locally they stay raw, so we skip. -->
+  <script>
+    (function () {
+      var clientId = "__OAUTH_CLIENT_ID__", scopes = "__OAUTH_SCOPES__";
+      var spaceHost = "__SPACE_HOST__", spaceId = "__SPACE_ID__";
+      var real = function (v) { return v && v.indexOf("__") !== 0; };
+      if (real(clientId)) {
+        window.huggingface = { variables: {
+          OAUTH_CLIENT_ID: clientId,
+          OAUTH_SCOPES: real(scopes) ? scopes : "openid profile",
+          SPACE_HOST: real(spaceHost) ? spaceHost : "",
+          SPACE_ID: real(spaceId) ? spaceId : "",
+        } };
+      }
+    })();
+  </script>
+
+  <!-- The host-shell bundle expects a bundler to replace process.env.NODE_ENV. -->
+  <script>
+    globalThis.process ??= { env: {} };
+    globalThis.process.env ??= {};
+    globalThis.process.env.NODE_ENV ??= "production";
+  </script>
+</head>
+<body>
+  <!-- Standalone visit: the host shell (sign-in, robot picker) renders here,
+       then iframes this page with ?embedded=1. -->
+  <div id="root"></div>
+
+  <main id="app" hidden>
+    <section class="card">
+      <div class="head">
+        <p id="app-status" class="status" aria-live="polite">Checking the robot…</p>
+        <div class="row">
+          <button id="btn-start" hidden>Start fast-body</button>
+          <button id="btn-restart" hidden>Restart</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" id="convo" hidden>
+      <div class="head">
+        <h2>Conversation</h2>
+        <span id="turn" class="pill" data-state="">…</span>
+      </div>
+      <ol id="log" class="log" aria-live="polite"></ol>
+      <form id="say-form" class="row say">
+        <input id="say" type="text" placeholder="Type to the robot" autocomplete="off" aria-label="Message" />
+        <button type="submit">Send</button>
+        <button type="button" id="btn-interrupt" title="Stop the reply">Stop</button>
+      </form>
+      <button id="talk" hidden title="Hold to talk and let go to send, or tap to keep listening until the next tap"
+              aria-pressed="false">Hold to talk</button>
+    </section>
+
+    <section class="card" id="persona" hidden>
+      <h2>Personality</h2>
+      <div class="row">
+        <select id="personality" aria-label="Personality"></select>
+        <button id="btn-apply">Use it</button>
+      </div>
+      <p id="persona-note" class="hint" hidden></p>
+    </section>
+  </main>
+  <p id="boot-error" class="status error" hidden></p>
+
+  <script type="module">
+    // One exact SDK version. It shares a protocol with the robot's daemon,
+    // so bump it together with a test on a robot.
+    const SDK = "https://cdn.jsdelivr.net/npm/@pollen-robotics/reachy-mini-sdk@1.14.0";
+    const APP = "fast_body";
+
+    const { ReachyMini } = await import(`${SDK}/+esm`);
+    window.ReachyMini = ReachyMini; // host shell + embed both wait for this global
+    window.dispatchEvent(new Event("reachymini:ready"));
+
+    const params = new URLSearchParams(location.search);
+    if (params.get("embedded") === "1" || params.get("embed") === "1") {
+      startApp().catch((err) => {
+        console.error("[fast-body-remote] boot failed", err);
+        const el = document.getElementById("boot-error");
+        el.textContent = `Could not connect: ${err?.message ?? err}`;
+        el.hidden = false;
+        window.parent.postMessage({ source: "reachy-mini", type: "embed:error", version: 1,
+          message: String(err), fatal: true }, location.origin);
+      });
+    } else {
+      const { mountHost } = await import(`${SDK}/host/dist/entry/auto.js`);
+      mountHost({ appName: "fast-body remote", appIconUrl: "public/icon.svg", appEmoji: "🤖" });
+    }
+
+    async function startApp() {
+      const { connectToHost } = await import(`${SDK}/host/dist/entry/embed.js`);
+      const handle = await connectToHost();
+      const { reachy } = handle;
+      const $ = (id) => document.getElementById(id);
+      $("app").hidden = false;
+      const setTheme = (t) => document.documentElement.setAttribute("data-theme", t);
+      setTheme(handle.theme);
+      handle.onThemeChange(setTheme);
+
+      // Everything below is JSON-RPC through the daemon's relay: `apps.*` is
+      // answered by the daemon, the rest is forwarded to fast-body's /rpc.
+      const call = (method, p = {}, timeoutMs = 15000) => reachy.rpcCall(method, p, { timeoutMs });
+      const errText = (e) => e?.message ?? String(e);
+
+      // ==== app lifecycle ================================================
+      let running = false;
+      let status = null; // conversation.status while fast-body runs
+
+      async function refresh() {
+        let app;
+        try { app = await call("apps.status"); } catch (e) { $("app-status").textContent = `Daemon: ${errText(e)}`; return; }
+        const name = app?.info?.name;
+        const nowRunning = name === APP && app.state === "running";
+        if (nowRunning) {
+          try { status = await call("conversation.status"); } catch { status = null; }
+        } else {
+          status = null;
+        }
+        if (nowRunning && !running) await loadHistory();
+        running = nowRunning;
+        render(app, name);
+      }
+
+      function render(app, name) {
+        let text;
+        if (running && status) {
+          const brain = status.backend_connected ? "ready" : "starting up";
+          const ptt = status.listen_mode === "push_to_talk" ? " · push-to-talk" : "";
+          text = `fast-body is ${brain} · ${status.personality}${ptt}`;
+        } else if (running) {
+          text = "fast-body is starting…";
+        } else if (name && app.state !== "idle") {
+          text = `The robot is running ${name} (${app.state}).`;
+        } else {
+          text = "fast-body is not running.";
+        }
+        $("app-status").textContent = text;
+        $("btn-start").hidden = running;
+        $("btn-start").textContent = name && name !== APP && app.state === "running" ? `Switch to fast-body` : "Start fast-body";
+        $("btn-restart").hidden = !running;
+        $("convo").hidden = !running;
+        $("persona").hidden = !running;
+        const live = running && !!status?.backend_connected;
+        for (const el of $("say-form").elements) el.disabled = !live;
+        $("talk").disabled = !live;
+      }
+
+      async function lifecycle(button, work) {
+        button.disabled = true;
+        try { await work(); } catch (e) { $("app-status").textContent = errText(e); }
+        button.disabled = false;
+        await refresh();
+      }
+      $("btn-start").onclick = (e) => lifecycle(e.currentTarget, async () => {
+        $("app-status").textContent = "Starting fast-body…";
+        await call("apps.start", { name: APP }, 60000);
+      });
+      $("btn-restart").onclick = (e) => lifecycle(e.currentTarget, async () => {
+        $("app-status").textContent = "Restarting fast-body…";
+        running = false; // so the history reloads when it comes back
+        await call("apps.restart", {}, 60000);
+      });
+
+      // ==== conversation =================================================
+      // Every notification carries a `seq`. History is fetched once per app
+      // start; notifications that arrive meanwhile are held, and anything the
+      // history already covers is dropped.
+      let lastSeq = 0;
+      let held = null; // notifications queued while the history loads
+
+      async function loadHistory() {
+        held = [];
+        let events = [];
+        try { events = (await call("conversation.history")).events ?? []; } catch (e) { console.warn(e); }
+        $("log").replaceChildren();
+        lastSeq = 0;
+        for (const ev of events) show(ev.method, ev.params, true);
+        const queued = held;
+        held = null;
+        for (const [m, p] of queued) show(m, p);
+        await loadListen();
+        await loadPersonalities();
+      }
+
+      function show(method, p, fromHistory = false) {
+        if (held && !fromHistory) { held.push([method, p]); return; }
+        if (typeof p?.seq === "number") {
+          if (p.seq <= lastSeq) return;
+          lastSeq = p.seq;
+        }
+        switch (method) {
+          case "conversation.transcript": return line(p.role, p.text);
+          case "conversation.turn": return setTurn(p.state);
+          case "conversation.activity": if (p.step) setTurn("thinking", p.step); return;
+          case "choices.ask": return askChoice(p, fromHistory);
+          case "choices.answered": return settleChoice(p.id, p.answered);
+          case "widgets.call": return line("note", `Showing ${p.tool ?? "a widget"} on the chat page`);
+          case "listen.state": return setListen(p);
+          case "conversation.history_cleared": $("log").replaceChildren(); return;
+        }
+      }
+
+      function line(role, text) {
+        const li = document.createElement("li");
+        li.className = role;
+        li.textContent = text;
+        $("log").append(li);
+        li.scrollIntoView({ block: "nearest" });
+      }
+
+      const TURN_LABEL = { listening: "listening", thinking: "thinking", speaking: "speaking", ready: "ready" };
+      function setTurn(state, step) {
+        $("turn").dataset.state = state;
+        $("turn").textContent = step ? `${TURN_LABEL[state] ?? state}: ${step}` : (TURN_LABEL[state] ?? state);
+      }
+
+      // A server asking the table to choose (MCP elicitation): tap to answer.
+      function askChoice(p, fromHistory) {
+        const li = document.createElement("li");
+        li.className = "choice";
+        li.dataset.id = p.id;
+        li.append(Object.assign(document.createElement("p"), { textContent: p.prompt }));
+        const row = Object.assign(document.createElement("div"), { className: "row" });
+        for (const o of p.options ?? []) {
+          const b = Object.assign(document.createElement("button"), { textContent: o.label, title: o.description ?? "" });
+          b.dataset.option = o.id;
+          b.onclick = () => call("choices.answer", { id: p.id, option: o.id }).catch((e) => line("note", errText(e)));
+          row.append(b);
+        }
+        li.append(row);
+        $("log").append(li);
+        if (fromHistory && p.how) settleChoice(p.id, p.answered);
+        li.scrollIntoView({ block: "nearest" });
+      }
+      function settleChoice(id, answered) {
+        const li = $("log").querySelector(`li.choice[data-id="${CSS.escape(String(id))}"]`);
+        if (!li) return;
+        for (const b of li.querySelectorAll("button")) {
+          b.disabled = true;
+          b.setAttribute("aria-pressed", String(b.dataset.option === answered));
+        }
+      }
+
+      for (const m of ["conversation.transcript", "conversation.turn", "conversation.activity", "choices.ask",
+                       "choices.answered", "widgets.call", "listen.state", "conversation.history_cleared"]) {
+        reachy.onNotification(m, (p) => show(m, p));
+      }
+
+      $("say-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const text = $("say").value.trim();
+        if (!text) return;
+        $("say").value = "";
+        try { await call("conversation.say", { text }); } catch (err) { line("note", errText(err)); }
+      };
+      $("btn-interrupt").onclick = () => call("conversation.interrupt").catch((e) => line("note", errText(e)));
+
+      // ==== push-to-talk =================================================
+      // Hold for at least 300 ms to talk while held; a shorter tap latches the
+      // mic open until the next tap. The relay holds one connection for every
+      // browser, so fast-body can't tell when this page goes away: release a
+      // hold or a latch ourselves on leave.
+      const talk = $("talk");
+      let listen = null;
+      const press = { timer: null, holding: false };
+
+      function setListen(state) {
+        listen = state;
+        if (!state || state.mode !== "push_to_talk") { talk.hidden = true; return; }
+        talk.hidden = false;
+        talk.classList.toggle("open", !!state.enabled);
+        talk.setAttribute("aria-pressed", String(!!state.latched));
+        talk.textContent = state.held ? "Listening. Let go to send"
+          : state.latched ? "Listening. Tap to send" : "Hold to talk";
+      }
+      async function loadListen() {
+        try { setListen(await call("listen.state")); } catch { setListen(null); }
+      }
+      const sendListen = (p) => call("listen.set", p).then(setListen, (e) => line("note", errText(e)));
+
+      talk.addEventListener("pointerdown", (e) => {
+        if (talk.disabled || press.timer !== null || press.holding) return;
+        talk.setPointerCapture?.(e.pointerId);
+        press.timer = setTimeout(() => { press.timer = null; press.holding = true; sendListen({ held: true }); }, 300);
+      });
+      talk.addEventListener("pointerup", () => {
+        if (press.timer !== null) { clearTimeout(press.timer); press.timer = null; sendListen({ toggle: true }); }
+        else if (press.holding) { press.holding = false; sendListen({ held: false }); }
+      });
+      const cancelPress = () => {
+        if (press.timer !== null) { clearTimeout(press.timer); press.timer = null; }
+        if (press.holding) { press.holding = false; sendListen({ held: false }); }
+      };
+      talk.addEventListener("pointercancel", cancelPress);
+      talk.addEventListener("contextmenu", (e) => e.preventDefault());
+
+      function releaseMic() {
+        if (listen?.held || listen?.latched || press.holding) call("listen.set", { held: false, latched: false }).catch(() => {});
+      }
+      addEventListener("pagehide", releaseMic);
+
+      // ==== personality ==================================================
+      async function loadPersonalities() {
+        try {
+          const p = await call("personalities.list");
+          $("personality").replaceChildren(...(p.choices ?? []).map((name) =>
+            Object.assign(document.createElement("option"), { value: name, textContent: name, selected: name === p.current })));
+        } catch (e) { console.warn(e); }
+      }
+      $("btn-apply").onclick = async (e) => {
+        const name = $("personality").value;
+        e.currentTarget.disabled = true;
+        try {
+          const r = await call("personalities.apply", { name });
+          $("persona-note").textContent = r.restart_required ? `Saved. Restart fast-body to become ${name}.` : `Now ${name}.`;
+        } catch (err) {
+          $("persona-note").textContent = errText(err);
+        }
+        $("persona-note").hidden = false;
+        e.currentTarget.disabled = false;
+      };
+
+      // ==== polling and leaving ==========================================
+      // apps.status is answered by the daemon itself, so it is cheap to poll.
+      await refresh();
+      const poll = setInterval(refresh, 3000);
+      handle.onLeave(async () => {
+        clearInterval(poll);
+        releaseMic();
+      });
+    }
+  </script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+---
+title: fast-body remote
+emoji: 🤖
+colorFrom: yellow
+colorTo: indigo
+sdk: static
+pinned: false
+hf_oauth: true
+hf_oauth_expiration_minutes: 480
+short_description: Talk to fast-body on your Reachy Mini from a phone
+tags:
+ - reachy_mini
+ - reachy_mini_js_app
+---
+
+# fast-body remote
+
+A phone-sized remote for [fast-body](https://github.com/olaservo/fast-body), an embodied fast-agent that runs on a Reachy Mini. Sign in, pick your robot, and you get the conversation: the transcript, a box to type to the robot, a Stop button, the push-to-talk button, and the personality picker. It can also start fast-body if the robot is running something else.
+
+fast-body has to be installed on the robot. This page holds no model, keys or state of its own.
+
+## How it works
+
+The page is plain HTML with the Reachy Mini JS SDK from jsDelivr, built on Pollen's [no-build template](https://huggingface.co/spaces/pollen-robotics/reachy-mini-js-template). The SDK's host shell does the sign-in and the robot picker and connects to the robot over WebRTC.
+
+Everything else is JSON-RPC through the daemon's relay. `apps.status`, `apps.start` and `apps.restart` are answered by the daemon. The rest (`conversation.*`, `listen.*`, `personalities.*`, `choices.answer`) is forwarded to fast-body's `/rpc` WebSocket, and fast-body's notifications come back the same way. fast-body's README lists the methods.
+
+Every browser shares the daemon's one connection to the app, so fast-body can't tell when this page goes away. The page releases a held or latched mic itself when you leave.
+
+## Local preview
+
+`python -m http.server` in this folder, then open `http://localhost:8000/`. Sign-in only works on the deployed Space. To drive a robot locally, pass `devToken: { token: "hf_…", userName: "you" }` to `mountHost()` in a copy of `index.html`, and never commit it.
+
+The SDK version is the `SDK` constant in `index.html`. It shares a protocol with the robot's daemon, so bump them together.
