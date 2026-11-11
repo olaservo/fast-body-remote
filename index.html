@@ -70,6 +70,22 @@
       </form>
       <button id="talk" hidden title="Hold to talk and let go to send, or tap to keep listening until the next tap"
               aria-pressed="false">Hold to talk</button>
+      <p id="mic-off" class="hint warn" hidden>The robot's mic is off, so it hears nothing. Turn it up under Audio.</p>
+    </section>
+
+    <section class="card" id="audio">
+      <h2>Audio</h2>
+      <div class="level" data-kind="speaker">
+        <button type="button" class="mute" aria-pressed="false">Speaker</button>
+        <input type="range" min="0" max="100" step="1" aria-label="Speaker volume" disabled />
+        <span class="val">--</span>
+      </div>
+      <div class="level" data-kind="mic">
+        <button type="button" class="mute" aria-pressed="false">Mic</button>
+        <input type="range" min="0" max="100" step="1" aria-label="Microphone level" disabled />
+        <span class="val">--</span>
+      </div>
+      <p class="hint">These are the robot's own levels, shared with the desktop app. Muting sets the level to 0.</p>
     </section>
 
     <section class="card" id="persona" hidden>
@@ -325,6 +341,52 @@
       }
       addEventListener("pagehide", releaseMic);
 
+      // ==== audio ========================================================
+      // The robot's speaker and mic levels, set in the daemon, so they hold
+      // for every app. Muted means level 0, as in the desktop app. Polled with
+      // the app status, so a change made elsewhere shows up here.
+      const levels = {
+        speaker: { get: () => reachy.getVolume(), set: (v) => reachy.setVolume(v) },
+        mic: { get: () => reachy.getMicrophoneVolume(), set: (v) => reachy.setMicrophoneVolume(v) },
+      };
+      for (const [kind, lv] of Object.entries(levels)) {
+        const row = document.querySelector(`.level[data-kind="${kind}"]`);
+        Object.assign(lv, { row, slider: row.querySelector("input"), btn: row.querySelector("button"),
+          val: row.querySelector(".val"), value: null, lastOn: 50, dragging: false, busy: false });
+        lv.slider.addEventListener("input", () => { lv.dragging = true; lv.val.textContent = `${lv.slider.value}%`; });
+        lv.slider.addEventListener("change", () => { lv.dragging = false; setLevel(lv, Number(lv.slider.value)); });
+        lv.btn.onclick = () => { if (lv.value !== null) setLevel(lv, lv.value > 0 ? 0 : lv.lastOn); };
+      }
+      function showLevel(lv, v) {
+        lv.value = v;
+        const known = typeof v === "number";
+        lv.slider.disabled = lv.btn.disabled = !known;
+        if (!known) { lv.val.textContent = "n/a"; return; }
+        if (v > 0) lv.lastOn = v;
+        if (!lv.dragging) lv.slider.value = String(v);
+        lv.val.textContent = `${v}%`;
+        lv.btn.setAttribute("aria-pressed", String(v === 0));
+        lv.btn.title = v === 0 ? "Muted. Tap to turn back on" : "Tap to mute";
+        if (lv === levels.mic) $("mic-off").hidden = v !== 0;
+      }
+      async function setLevel(lv, v) {
+        lv.busy = true;
+        showLevel(lv, v);
+        try {
+          const applied = await lv.set(v);
+          if (typeof applied === "number") showLevel(lv, applied);
+        } catch (e) {
+          line("note", `Could not set the level: ${errText(e)}`);
+        }
+        lv.busy = false;
+      }
+      async function loadLevels() {
+        for (const lv of Object.values(levels)) {
+          if (lv.dragging || lv.busy) continue;
+          try { showLevel(lv, await lv.get()); } catch { showLevel(lv, null); }
+        }
+      }
+
       // ==== personality ==================================================
       async function loadPersonalities() {
         try {
@@ -348,8 +410,8 @@
 
       // ==== polling and leaving ==========================================
       // apps.status is answered by the daemon itself, so it is cheap to poll.
-      await refresh();
-      const poll = setInterval(refresh, 3000);
+      await Promise.all([refresh(), loadLevels()]);
+      const poll = setInterval(() => { refresh(); loadLevels(); }, 3000);
       handle.onLeave(async () => {
         clearInterval(poll);
         releaseMic();

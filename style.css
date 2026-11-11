@@ -106,3 +106,9 @@ select { flex: 1 1 10em; min-width: 0; }
 
 #talk { min-height: 64px; touch-action: none; user-select: none; -webkit-user-select: none; font-weight: 600; }
 #talk.open { background: var(--user); border-color: var(--user); color: var(--bg); }
+
+.level { display: flex; align-items: center; gap: 10px; }
+.level .mute { flex: 0 0 6.5em; }
+.level input[type="range"] { flex: 1 1 auto; min-width: 0; accent-color: var(--accent); min-height: 44px; }
+.level .val { flex: 0 0 3.2em; text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+.hint.warn { color: var(--danger); }
