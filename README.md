@@ -15,7 +15,7 @@ tags:
 
 # fast-body remote
 
-A phone-sized remote for [fast-body](https://github.com/olaservo/fast-body), an embodied fast-agent that runs on a Reachy Mini. Sign in, pick your robot, and you get the conversation: the transcript, a box to type to the robot, a Stop button, the push-to-talk button, and the personality picker. It can also start fast-body if the robot is running something else.
+A phone-sized remote for [fast-body](https://github.com/olaservo/fast-body), an embodied fast-agent that runs on a Reachy Mini. Sign in, pick your robot, and you get the conversation: the transcript, a box to type to the robot, a Stop button, the push-to-talk button, the personality picker, and the robot's speaker and mic levels. It can also start fast-body if the robot is running something else.
 
 fast-body has to be installed on the robot. This page holds no model, keys or state of its own.
 
@@ -23,7 +23,7 @@ fast-body has to be installed on the robot. This page holds no model, keys or st
 
 The page is plain HTML with the Reachy Mini JS SDK from jsDelivr, built on Pollen's [no-build template](https://huggingface.co/spaces/pollen-robotics/reachy-mini-js-template). The SDK's host shell does the sign-in and the robot picker and connects to the robot over WebRTC.
 
-Everything else is JSON-RPC through the daemon's relay. `apps.status`, `apps.start` and `apps.restart` are answered by the daemon. The rest (`conversation.*`, `listen.*`, `personalities.*`, `choices.answer`) is forwarded to fast-body's `/rpc` WebSocket, and fast-body's notifications come back the same way. fast-body's README lists the methods.
+Everything else is JSON-RPC through the daemon's relay. `apps.status`, `apps.start` and `apps.restart` are answered by the daemon. The speaker and mic levels use the SDK's volume calls, which set the daemon's levels, so they are shared with the desktop app. The rest (`conversation.*`, `listen.*`, `personalities.*`, `choices.answer`) is forwarded to fast-body's `/rpc` WebSocket, and fast-body's notifications come back the same way. fast-body's README lists the methods.
 
 Every browser shares the daemon's one connection to the app, so fast-body can't tell when this page goes away. The page releases a held or latched mic itself when you leave.
 
