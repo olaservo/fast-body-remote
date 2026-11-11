@@ -126,6 +126,7 @@
       // ==== app lifecycle ================================================
       let running = false;
       let status = null; // conversation.status while fast-body runs
+      let loaded = false; // history, Talk state and personalities fetched since fast-body last answered
 
       async function refresh() {
         let app;
@@ -137,7 +138,11 @@
         } else {
           status = null;
         }
-        if (nowRunning && !running) await loadHistory();
+        // The daemon reports the app running before its /rpc is up, so wait
+        // for conversation.status to answer before loading the rest.
+        const reachable = nowRunning && status !== null;
+        if (reachable && !loaded) await loadHistory();
+        loaded = reachable;
         running = nowRunning;
         render(app, name);
       }
@@ -178,7 +183,7 @@
       });
       $("btn-restart").onclick = (e) => lifecycle(e.currentTarget, async () => {
         $("app-status").textContent = "Restarting fast-body…";
-        running = false; // so the history reloads when it comes back
+        loaded = false; // so the history reloads when it comes back
         await call("apps.restart", {}, 60000);
       });
 
