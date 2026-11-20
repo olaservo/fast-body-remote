@@ -177,6 +177,9 @@
           const brain = status.backend_connected ? "ready" : "starting up";
           const ptt = status.listen_mode === "push_to_talk" ? " · push-to-talk" : "";
           text = `fast-body is ${brain} · ${status.personality}${ptt}`;
+          // Servers the personality needs that did not attach.
+          const missing = (status.missing_servers ?? []).map((m) => `${m.name} (${m.reason})`);
+          if (missing.length) text += ` · not connected: ${missing.join(", ")}`;
         } else if (running) {
           text = "fast-body is starting…";
         } else if (name && app.state !== "idle") {
@@ -605,7 +608,7 @@
         $("memory-list").replaceChildren(...sessions.map((s) => {
           const li = document.createElement("li");
           li.append(Object.assign(document.createElement("span"),
-            { textContent: `${s.title || s.name} · ${s.age_hours}h ago` }));
+            { textContent: [s.title || s.name, s.personality, `${s.age_hours}h ago`].filter(Boolean).join(" · ") }));
           const b = Object.assign(document.createElement("button"), { type: "button", textContent: "Forget" });
           b.onclick = () => forget({ name: s.name }, b);
           li.append(b);
