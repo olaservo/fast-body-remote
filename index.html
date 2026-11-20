@@ -96,6 +96,14 @@
       </div>
       <p id="persona-note" class="hint" hidden></p>
     </section>
+
+    <section class="card" id="memory" hidden>
+      <h2>Memory</h2>
+      <p id="memory-where" class="hint"></p>
+      <ul id="memory-list" class="sessions"></ul>
+      <button id="btn-forget-all" type="button">Forget everything</button>
+      <p id="memory-note" class="hint" hidden></p>
+    </section>
   </main>
   <p id="boot-error" class="status error" hidden></p>
 
@@ -132,7 +140,7 @@
       $("app").hidden = false;
       const setTheme = (t) => document.documentElement.setAttribute("data-theme", t);
       setTheme(handle.theme);
-      handle.onThemeChange(setTheme);
+      handle.onThemeChange((t) => { setTheme(t); themeChanged(); });
 
       // Everything below is JSON-RPC through the daemon's relay: `apps.*` is
       // answered by the daemon, the rest is forwarded to fast-body's /rpc.
@@ -182,6 +190,7 @@
         $("btn-restart").hidden = !running;
         $("convo").hidden = !running;
         $("persona").hidden = !running;
+        $("memory").hidden = !running;
         const live = running && !!status?.backend_connected;
         for (const el of $("say-form").elements) el.disabled = !live;
         $("talk").disabled = !live;
@@ -214,7 +223,7 @@
         held = [];
         let events = [];
         try { events = (await call("conversation.history")).events ?? []; } catch (e) { console.warn(e); }
-        $("log").replaceChildren();
+        resetLog();
         lastSeq = 0;
         for (const ev of events) show(ev.method, ev.params, true);
         const queued = held;
@@ -222,6 +231,12 @@
         for (const [m, p] of queued) show(m, p);
         await loadListen();
         await loadPersonalities();
+        await loadMemory();
+      }
+
+      function resetLog() {
+        $("log").replaceChildren();
+        widgets.clear();
       }
 
       function show(method, p, fromHistory = false) {
@@ -236,9 +251,10 @@
           case "conversation.activity": if (p.step) setTurn("thinking", p.step); return;
           case "choices.ask": return askChoice(p, fromHistory);
           case "choices.answered": return settleChoice(p.id, p.answered);
-          case "widgets.call": return line("note", `Showing ${p.tool ?? "a widget"} on the chat page`);
+          case "widgets.call": return addWidget(p);
+          case "widgets.result": return finishWidget(p);
           case "listen.state": return setListen(p);
-          case "conversation.history_cleared": $("log").replaceChildren(); return;
+          case "conversation.history_cleared": resetLog(); loadMemory(); return;
         }
       }
 
@@ -283,8 +299,173 @@
         }
       }
 
+      // ==== tool widgets (MCP Apps) ======================================
+      // A server can pair a tool with an HTML page of its own. fast-body says
+      // when such a tool is called and when it returns; the page comes through
+      // the relay as text and runs in a sandboxed iframe with an opaque origin,
+      // so it cannot reach this page or the sign-in. It talks JSON-RPC over
+      // postMessage, and this is the host half, as on fast-body's chat page.
+      const PROTOCOL_VERSION = "2026-01-26";
+      const MAX_WIDGET_WIDTH = 760;
+      const widgets = new Map(); // call id → {entry, frame, li, ready, queue, closed}
+      const resources = new Map(); // "server uri" → Promise of {html, mimeType}
+
+      function fetchWidget(server, uri) {
+        const key = `${server} ${uri}`;
+        if (!resources.has(key)) {
+          const got = call("widgets.resource", { server, uri }, 30000);
+          resources.set(key, got);
+          got.catch(() => resources.delete(key));
+        }
+        return resources.get(key);
+      }
+
+      const theme = () => document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+      function hostContext() {
+        return {
+          theme: theme(),
+          displayMode: "inline",
+          availableDisplayModes: ["inline"],
+          containerDimensions: { maxWidth: Math.min(MAX_WIDGET_WIDTH, Math.max(240, $("log").clientWidth - 22)) },
+          locale: navigator.language,
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          userAgent: navigator.userAgent,
+          platform: matchMedia("(pointer: coarse)").matches ? "mobile" : "web",
+          deviceCapabilities: { touch: navigator.maxTouchPoints > 0, hover: matchMedia("(hover: hover)").matches },
+        };
+      }
+
+      const post = (w, message) => w.frame.contentWindow?.postMessage(message, "*");
+      // Notifications wait until the widget has said it is ready.
+      function notify(w, method, params) {
+        const message = { jsonrpc: "2.0", method, params };
+        if (w.ready) post(w, message); else w.queue.push(message);
+      }
+      const reply = (w, id, result) => post(w, { jsonrpc: "2.0", id, result });
+      const refuse = (w, id, code, message) => post(w, { jsonrpc: "2.0", id, error: { code, message } });
+
+      function settle(w, p) {
+        if (p.result) notify(w, "ui/notifications/tool-result", p.result);
+        else if (p.cancelled) notify(w, "ui/notifications/tool-cancelled", {});
+        else if (p.failed) closeWidget(w, "didn't go through");
+      }
+
+      function addWidget(p) {
+        const li = document.createElement("li");
+        li.className = "app";
+        const tool = String(p.tool ?? "widget");
+        li.append(Object.assign(document.createElement("p"), { className: "who", textContent: tool.replace(/_/g, " ") }));
+        const frame = document.createElement("iframe");
+        // allow-scripts without allow-same-origin: the page runs, but cannot
+        // reach this one, its storage or the robot connection.
+        frame.setAttribute("sandbox", "allow-scripts allow-forms");
+        frame.setAttribute("referrerpolicy", "no-referrer");
+        frame.title = tool;
+        li.append(frame);
+        $("log").append(li);
+        li.scrollIntoView({ block: "nearest" });
+
+        const w = { entry: p, frame, li, ready: false, queue: [], closed: false };
+        widgets.set(p.id, w);
+        notify(w, "ui/notifications/tool-input", { arguments: p.arguments ?? {} });
+        settle(w, p);
+        fetchWidget(p.server, p.uri).then(
+          (res) => { if (!w.closed) frame.srcdoc = res.html; },
+          // The result still reached the robot; only the picture is missing.
+          (e) => closeWidget(w, `Could not load the widget: ${errText(e)}`));
+      }
+
+      // A failed call folds to a line. The robot usually calls again, and that
+      // call draws its own widget.
+      function closeWidget(w, text) {
+        if (w.closed) return;
+        w.closed = true;
+        w.frame.replaceWith(Object.assign(document.createElement("p"), { className: "what", textContent: text }));
+      }
+
+      function finishWidget(p) {
+        const w = widgets.get(p.id);
+        if (!w) return; // the call started before this page opened
+        Object.assign(w.entry, { result: p.result, cancelled: p.cancelled, failed: p.failed });
+        settle(w, p);
+      }
+
+      // A widget's own tool call runs on the robot, on the widget's server.
+      function callFromWidget(w, request) {
+        const p = request.params ?? {};
+        call("widgets.call", { server: w.entry.server, name: p.name, arguments: p.arguments ?? {} }, 65000).then(
+          (result) => reply(w, request.id, result),
+          (e) => refuse(w, request.id, -32000, errText(e)));
+      }
+
+      // A widget's message reaches the brain the way typed input does.
+      function messageFromWidget(w, request) {
+        const text = (request.params?.content ?? []).filter((c) => c?.type === "text")
+          .map((c) => c.text).join("\n").trim();
+        if (!text) { reply(w, request.id, { isError: true }); return; }
+        call("conversation.say", { text }).then(
+          () => reply(w, request.id, {}),
+          () => reply(w, request.id, { isError: true }));
+      }
+
+      // Only web links, in a new tab that cannot reach back to this page.
+      function openLinkFromWidget(w, request) {
+        const url = request.params?.url;
+        const ok = typeof url === "string" && /^https?:\/\//i.test(url);
+        // With noopener the return value is null even when the tab opened.
+        if (ok) window.open(url, "_blank", "noopener");
+        reply(w, request.id, ok ? {} : { isError: true });
+      }
+
+      addEventListener("message", (event) => {
+        const data = event.data;
+        if (!data || data.jsonrpc !== "2.0") return;
+        let w = null;
+        for (const each of widgets.values()) if (each.frame.contentWindow === event.source) w = each;
+        if (!w) return;
+
+        if (data.method === "ui/initialize") {
+          reply(w, data.id, {
+            protocolVersion: PROTOCOL_VERSION,
+            hostInfo: { name: "fast-body remote", version: "0.1.0" },
+            hostCapabilities: { serverTools: {}, logging: {}, openLinks: {}, message: { text: {} } },
+            hostContext: hostContext(),
+          });
+        } else if (data.method === "ui/notifications/initialized") {
+          w.ready = true;
+          for (const m of w.queue) post(w, m);
+          w.queue = [];
+        } else if (data.method === "ui/notifications/size-changed") {
+          const size = data.params ?? {};
+          const log = $("log");
+          const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+          if (size.height) w.frame.style.height = `${Math.ceil(size.height)}px`;
+          if (size.width) w.frame.style.width = `${Math.min(MAX_WIDGET_WIDTH, Math.ceil(size.width))}px`;
+          if (atBottom) log.scrollTop = log.scrollHeight;
+        } else if (data.method === "tools/call") {
+          callFromWidget(w, data);
+        } else if (data.method === "ui/message") {
+          messageFromWidget(w, data);
+        } else if (data.method === "ui/open-link") {
+          openLinkFromWidget(w, data);
+        } else if (data.method === "ping") {
+          reply(w, data.id, {});
+        } else if (data.method === "notifications/message") {
+          console.log(`[${w.entry.tool}]`, data.params?.level ?? "info", data.params?.data);
+        } else if (data.id !== undefined && data.method) {
+          refuse(w, data.id, -32601, `not supported by this host: ${data.method}`);
+        }
+      });
+
+      function themeChanged() {
+        for (const w of widgets.values()) {
+          if (w.ready) notify(w, "ui/notifications/host-context-changed", { theme: theme() });
+        }
+      }
+
       for (const m of ["conversation.transcript", "conversation.turn", "conversation.activity", "choices.ask",
-                       "choices.answered", "widgets.call", "listen.state", "conversation.history_cleared"]) {
+                       "choices.answered", "widgets.call", "widgets.result", "listen.state",
+                       "conversation.history_cleared"]) {
         reachy.onNotification(m, (p) => show(m, p));
       }
 
@@ -406,6 +587,61 @@
         }
         $("persona-note").hidden = false;
         e.currentTarget.disabled = false;
+      };
+
+      // ==== memory =======================================================
+      // The conversations fast-body has saved: titles and ages, never the
+      // text. Forgetting the one in progress also clears it from the brain.
+      function showMemory(data) {
+        $("memory-where").textContent = data.enabled
+          ? `The robot picks a conversation back up if it is under ${data.resume_hours}h old.`
+          : "Saving is off. These are what was kept earlier.";
+        const sessions = data.sessions ?? [];
+        $("btn-forget-all").hidden = !sessions.length;
+        if (!sessions.length) {
+          $("memory-list").replaceChildren(Object.assign(document.createElement("li"), { textContent: "Nothing saved." }));
+          return;
+        }
+        $("memory-list").replaceChildren(...sessions.map((s) => {
+          const li = document.createElement("li");
+          li.append(Object.assign(document.createElement("span"),
+            { textContent: `${s.title || s.name} · ${s.age_hours}h ago` }));
+          const b = Object.assign(document.createElement("button"), { type: "button", textContent: "Forget" });
+          b.onclick = () => forget({ name: s.name }, b);
+          li.append(b);
+          return li;
+        }));
+      }
+      async function loadMemory() {
+        try { showMemory(await call("memory.list")); } catch (e) { console.warn(e); }
+      }
+      async function forget(p, button) {
+        button.disabled = true;
+        let note;
+        try {
+          const r = await call("memory.forget", p);
+          const n = r.removed ?? 0;
+          note = n ? `Forgot ${n} ${n === 1 ? "conversation" : "conversations"}.` : "Nothing to forget.";
+          if (r.cleared) note += " The robot starts fresh.";
+          await loadMemory();
+        } catch (e) {
+          note = `Could not forget: ${errText(e)}`;
+        }
+        $("memory-note").textContent = note;
+        $("memory-note").hidden = false;
+        button.disabled = false;
+      }
+      // Forgetting everything takes a second tap within a few seconds.
+      let armed = null;
+      const disarm = () => { clearTimeout(armed); armed = null; $("btn-forget-all").textContent = "Forget everything"; };
+      $("btn-forget-all").onclick = (e) => {
+        if (armed === null) {
+          e.currentTarget.textContent = "Tap again to forget everything";
+          armed = setTimeout(disarm, 4000);
+          return;
+        }
+        disarm();
+        forget({ all: true }, e.currentTarget);
       };
 
       // ==== polling and leaving ==========================================
