@@ -60,7 +60,10 @@
     <section class="card" id="convo" hidden>
       <div class="head">
         <h2>Conversation</h2>
-        <span id="turn" class="pill" data-state="">…</span>
+        <span class="row">
+          <span id="turn" class="pill" data-state="">…</span>
+          <button type="button" id="btn-full" class="small" aria-pressed="false" title="Fill the window with the conversation">Full screen</button>
+        </span>
       </div>
       <ol id="log" class="log" aria-live="polite"></ol>
       <form id="say-form" class="row say">
@@ -137,6 +140,18 @@
       const handle = await connectToHost();
       const { reachy } = handle;
       const $ = (id) => document.getElementById(id);
+
+      // The conversation card can fill the window. Escape, or the button, puts it back.
+      function setFull(on) {
+        $("convo").classList.toggle("full", on);
+        $("btn-full").setAttribute("aria-pressed", on ? "true" : "false");
+        $("btn-full").textContent = on ? "Exit full screen" : "Full screen";
+        $("log").scrollTop = $("log").scrollHeight;
+      }
+      $("btn-full").addEventListener("click", () => setFull(!$("convo").classList.contains("full")));
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape" && $("convo").classList.contains("full")) setFull(false);
+      });
       $("app").hidden = false;
       const setTheme = (t) => document.documentElement.setAttribute("data-theme", t);
       setTheme(handle.theme);
