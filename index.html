@@ -78,6 +78,11 @@
 
     <section class="card" id="audio">
       <h2>Audio</h2>
+      <div id="output-row" class="row" hidden>
+        <select id="output" aria-label="Speaker the robot plays through"></select>
+        <button type="button" id="btn-outputs" class="small" title="Ask the robot for its speakers again">Look again</button>
+      </div>
+      <p id="output-note" class="hint" aria-live="polite" hidden></p>
       <div class="level" data-kind="speaker">
         <button type="button" class="mute" aria-pressed="false">Speaker</button>
         <input type="range" min="0" max="100" step="1" aria-label="Speaker volume" disabled />
@@ -212,6 +217,8 @@
         const live = running && !!status?.backend_connected;
         for (const el of $("say-form").elements) el.disabled = !live;
         $("talk").disabled = !live;
+        if (!running) { outputs = null; $("output-row").hidden = true; }
+        showOutputNote();
       }
 
       async function lifecycle(button, work) {
@@ -250,6 +257,7 @@
         await loadListen();
         await loadPersonalities();
         await loadMemory();
+        await loadOutputs();
       }
 
       function resetLog() {
@@ -585,6 +593,98 @@
           try { showLevel(lv, await lv.get()); } catch { showLevel(lv, null); }
         }
       }
+
+      // ==== speaker choice ===============================================
+      // The speaker the robot plays through: built-in, a USB card or a
+      // Bluetooth speaker. Only the audio fork of the daemon offers this, and
+      // the row stays hidden on a stock one. Listing makes the daemon scan its
+      // devices, which can drop a Bluetooth link, so it is not polled: it is
+      // read when fast-body comes up, after a change, and on Look again.
+      // fast-body reads the choice when it starts, so a change restarts it.
+      let outputs = null; // {devices: [{name, aec}], selected, connected}
+      let switching = false;
+      let outputMsg = ""; // what the last change is doing or did
+
+      async function loadOutputs() {
+        let r;
+        try { r = await call("audio.outputs", {}, 20000); } catch (e) { console.warn(e); return; }
+        outputs = r.available ? r : null;
+        renderOutputs();
+      }
+      $("btn-outputs").onclick = () => { outputMsg = ""; loadOutputs(); };
+
+      function renderOutputs() {
+        $("output-row").hidden = !outputs;
+        if (outputs) {
+          const opt = (value, text) => Object.assign(document.createElement("option"), { value, textContent: text });
+          const items = [opt("", "Built-in speaker (default)")];
+          for (const d of outputs.devices) items.push(opt(d.name, d.aec ? d.name : `${d.name} (no echo cancellation)`));
+          if (outputs.selected && !outputs.connected) {
+            const gone = opt(outputs.selected, `${outputs.selected} (not connected)`);
+            gone.disabled = true;
+            items.push(gone);
+          }
+          $("output").replaceChildren(...items);
+          $("output").value = outputs.selected ?? "";
+        }
+        $("output").disabled = $("btn-outputs").disabled = switching;
+        showOutputNote();
+      }
+
+      function showOutputNote() {
+        let text = outputMsg;
+        let warn = false;
+        if (!text && outputs) {
+          const sel = outputs.selected;
+          const dev = outputs.devices.find((d) => d.name === sel);
+          if (sel && !outputs.connected) {
+            text = `${sel} is not connected, so the robot plays through its built-in speaker. Connect it to the robot, then tap Look again.`;
+            warn = true;
+          } else if (dev && !dev.aec && status && status.listen_mode !== "push_to_talk") {
+            text = `${sel} has no echo cancellation, so the robot hears itself on an open mic. Push-to-talk avoids that.`;
+            warn = true;
+          }
+        }
+        $("output-note").textContent = text;
+        $("output-note").classList.toggle("warn", warn);
+        $("output-note").hidden = !text;
+      }
+
+      $("output").onchange = async () => {
+        const name = $("output").value;
+        if (!outputs || name === (outputs.selected ?? "")) return;
+        const label = name || "the built-in speaker";
+        switching = true;
+        outputMsg = `Switching to ${label}. This takes about 10 seconds.`;
+        renderOutputs();
+        let changed = false;
+        try {
+          // Sent once and never retried: a retry tears down a Bluetooth link.
+          // The dropdown shows what the daemon answered, not the volume reply.
+          const r = name
+            ? await call("audio.select_output", { device_name: name }, 45000)
+            : await call("audio.clear_output", {}, 45000);
+          outputs.selected = r.selected;
+          outputs.connected = true;
+          changed = true;
+        } catch (e) {
+          outputMsg = `Could not confirm the switch: ${errText(e)}. Tap Look again to see what the robot uses, and Restart if it changed.`;
+        }
+        switching = false;
+        renderOutputs();
+        if (!changed) return;
+        outputMsg = `Restarting fast-body so it plays through ${label}…`;
+        showOutputNote();
+        loaded = false; // so the history reloads when it comes back
+        try {
+          await call("apps.restart", {}, 60000);
+          outputMsg = "";
+        } catch (e) {
+          outputMsg = `Switched, but fast-body did not restart (${errText(e)}). Tap Restart to hear it on ${label}.`;
+        }
+        await refresh();
+        showOutputNote();
+      };
 
       // ==== personality ==================================================
       async function loadPersonalities() {
