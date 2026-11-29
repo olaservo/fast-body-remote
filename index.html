@@ -618,7 +618,14 @@
         if (outputs) {
           const opt = (value, text) => Object.assign(document.createElement("option"), { value, textContent: text });
           const items = [opt("", "Built-in speaker (default)")];
-          for (const d of outputs.devices) items.push(opt(d.name, d.aec ? d.name : `${d.name} (no echo cancellation)`));
+          // The daemon also lists the built-in card by name (aec: true). Picked
+          // by name it plays through PipeWire, and a Bluetooth speaker that
+          // connects later takes the sound (observed 2026-11-29). The default
+          // entry keeps it on the card, so the named one shows only when chosen.
+          for (const d of outputs.devices) {
+            if (d.aec && d.name !== outputs.selected) continue;
+            items.push(opt(d.name, d.aec ? d.name : `${d.name} (no echo cancellation)`));
+          }
           if (outputs.selected && !outputs.connected) {
             const gone = opt(outputs.selected, `${outputs.selected} (not connected)`);
             gone.disabled = true;
