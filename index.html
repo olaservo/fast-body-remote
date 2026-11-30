@@ -513,8 +513,11 @@
       let listen = null;
       const press = { timer: null, holding: false };
 
+      let listenRetry = null;
+
       function setListen(state) {
         listen = state;
+        if (state) { clearTimeout(listenRetry); listenRetry = null; }
         if (!state || state.mode !== "push_to_talk") { talk.hidden = true; return; }
         talk.hidden = false;
         talk.classList.toggle("open", !!state.enabled);
@@ -522,8 +525,17 @@
         talk.textContent = state.held ? "Listening. Let go to send"
           : state.latched ? "Listening. Tap to send" : "Hold to talk";
       }
-      async function loadListen() {
-        try { setListen(await call("listen.state")); } catch { setListen(null); }
+      // fast-body answers null until its voice is up, about 30 s after it
+      // starts answering, so ask again for a minute.
+      async function loadListen(tries = 20) {
+        clearTimeout(listenRetry);
+        listenRetry = null;
+        let state = null;
+        try { state = await call("listen.state"); } catch { /* shown as no gate */ }
+        setListen(state);
+        if (!state && tries > 1) {
+          listenRetry = setTimeout(() => { if (running) loadListen(tries - 1); }, 3000);
+        }
       }
       const sendListen = (p) => call("listen.set", p).then(setListen, (e) => line("note", errText(e)));
 
