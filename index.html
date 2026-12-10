@@ -677,30 +677,36 @@
         outputMsg = `Switching to ${label}. This takes about 10 seconds.`;
         renderOutputs();
         let changed = false;
+        let needsRestart = true;
         try {
           // Sent once and never retried: a retry tears down a Bluetooth link.
           // The dropdown shows what the daemon answered, not the volume reply.
           const r = name
-            ? await call("audio.select_output", { device_name: name }, 45000)
-            : await call("audio.clear_output", {}, 45000);
+            ? await call("audio.select_output", { device_name: name, restart_app: true }, 45000)
+            : await call("audio.clear_output", { restart_app: true }, 45000);
+          needsRestart = r.restart_required !== false;
           outputs.selected = r.selected;
           outputs.connected = true;
           changed = true;
         } catch (e) {
-          outputMsg = `Could not confirm the switch: ${errText(e)}. Tap Look again to see what the robot uses, and Restart if it changed.`;
+          outputMsg = `Could not confirm the switch: ${errText(e)}. Reconnect and tap Look again to check the selected speaker.`;
         }
-        switching = false;
-        renderOutputs();
-        if (!changed) return;
+        if (!changed) {
+          switching = false;
+          renderOutputs();
+          return;
+        }
         outputMsg = `Restarting fast-body so it plays through ${label}…`;
         showOutputNote();
         loaded = false; // so the history reloads when it comes back
         try {
-          await call("apps.restart", {}, 60000);
+          if (needsRestart) await call("apps.restart", {}, 60000);
           outputMsg = "";
         } catch (e) {
           outputMsg = `Switched, but fast-body did not restart (${errText(e)}). Tap Restart to hear it on ${label}.`;
         }
+        switching = false;
+        renderOutputs();
         await refresh();
         showOutputNote();
       };
