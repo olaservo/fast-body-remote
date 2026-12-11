@@ -1,0 +1,29 @@
+# Pushes main to the Space, so GitHub and the Space keep the same commits.
+# The push is a fast-forward: if the Space has commits GitHub lacks, it fails
+# until they are brought to GitHub.
+name: Deploy to the Space
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency: space-deploy
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: space
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Push to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN is not set. Add it as a secret on the space environment."
+            exit 1
+          fi
+          git push "https://olaservo:${HF_TOKEN}@huggingface.co/spaces/olaservo/fast-body-remote" HEAD:main
