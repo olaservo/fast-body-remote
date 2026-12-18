@@ -1,0 +1,32 @@
+name: Prepare SDK update
+
+on:
+  schedule:
+    - cron: '15 9 * * *'
+      timezone: America/Phoenix
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-update
+  cancel-in-progress: false
+
+jobs:
+  propose:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # UPDATE_TOKEN is a fine-grained token that can push branches and open and
+    # merge pull requests here. A pull request opened with github.token would
+    # not start ci.
+    environment: update
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compare the page with npm and open the pull request
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
+        run: bash .github/sdk-update/propose.sh

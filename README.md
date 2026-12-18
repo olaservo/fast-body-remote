@@ -35,4 +35,8 @@ Every browser shares the daemon's one connection to the app, so fast-body can't 
 
 `python -m http.server` in this folder, then open `http://localhost:8000/`. Sign-in only works on the deployed Space. To drive a robot locally, pass `devToken: { token: "hf_…", userName: "you" }` to `mountHost()` in a copy of `index.html`, and never commit it.
 
-The SDK version is the `SDK` constant in `index.html`. It shares a protocol with the robot's daemon, so bump them together.
+The SDK version is the `SDK` constant in `index.html`. It shares a protocol with the robot's daemon, so keep the daemon up to date.
+
+## SDK updates
+
+`.github/workflows/update-sdk.yml` runs daily. When npm has a newer release of the SDK, `.github/sdk-update/propose.sh` opens a pull request that moves the constant, with the upstream release notes, using the `UPDATE_TOKEN` secret of the `update` environment. ci loads the page in headless Chrome and checks that the SDK still has what the page uses. It does not talk to a robot. `.github/workflows/merge-sdk-update.yml` runs hourly and merges the pull request once it has been open for a day with ci passing, which deploys the Space. Closing the pull request within the day stops the update, and that version is not proposed again.
