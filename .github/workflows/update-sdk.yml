@@ -22,11 +22,46 @@ jobs:
     # merge pull requests here. A pull request opened with github.token would
     # not start ci.
     environment: update
+    outputs:
+      pr_url: ${{ steps.propose.outputs.pr_url }}
+      current: ${{ steps.propose.outputs.current }}
+      latest: ${{ steps.propose.outputs.latest }}
+      kind: ${{ steps.propose.outputs.kind }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: Compare the page with npm and open the pull request
+        id: propose
         env:
           GH_TOKEN: ${{ secrets.UPDATE_TOKEN }}
         run: bash .github/sdk-update/propose.sh
+
+  notify:
+    name: Notify review subscribers
+    needs: propose
+    # REVIEW_ISSUE is a repository variable: the issue that collects the comments.
+    # The pull request is opened with the owner's token, so GitHub sends the
+    # owner nothing for it. This bot comment is the email, with the PR linked.
+    if: needs.propose.outputs.pr_url != '' && vars.REVIEW_ISSUE != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Link the pull request in the review thread
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_ISSUE: ${{ vars.REVIEW_ISSUE }}
+          PR_URL: ${{ needs.propose.outputs.pr_url }}
+          CURRENT: ${{ needs.propose.outputs.current }}
+          LATEST: ${{ needs.propose.outputs.latest }}
+          KIND: ${{ needs.propose.outputs.kind }}
+        run: |
+          set -euo pipefail
+          [[ "$REVIEW_ISSUE" =~ ^[0-9]+$ ]]
+          [[ "$LATEST" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          release="https://github.com/pollen-robotics/reachy_mini/releases/tag/v$LATEST"
+          body=$(printf 'Reachy Mini SDK %s is a %s release after %s, and the daemon has a matching release, [v%s](%s). %s merges and deploys after a day with ci passing. Close it to stop that. ci does not talk to a robot, so update the robot to v%s as well.' "$LATEST" "$KIND" "$CURRENT" "$LATEST" "$release" "$PR_URL" "$LATEST")
+          gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$REVIEW_ISSUE/comments" --raw-field "body=$body" --silent

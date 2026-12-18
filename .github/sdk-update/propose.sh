@@ -56,5 +56,17 @@ body=$(mktemp)
         -e 's#https://github\.com/pollen-robotics/reachy_mini/(pull|issues)/([0-9]+)#`reachy_mini\#\2`#g'
   done
 } > "$body"
-gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
-  --title "Update the Reachy Mini SDK to $latest" --body-file "$body"
+url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
+  --title "Update the Reachy Mini SDK to $latest" --body-file "$body")
+echo "$url"
+
+# For the notify job, which runs only for a pull request opened in this run.
+IFS=. read -r cmajor cminor _ <<< "$current"
+IFS=. read -r lmajor lminor _ <<< "$latest"
+if [ "$cmajor" != "$lmajor" ]; then kind=major; elif [ "$cminor" != "$lminor" ]; then kind=minor; else kind=patch; fi
+{
+  echo "pr_url=$url"
+  echo "current=$current"
+  echo "latest=$latest"
+  echo "kind=$kind"
+} >> "$GITHUB_OUTPUT"
