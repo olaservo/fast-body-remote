@@ -55,6 +55,7 @@
           <button id="btn-restart" hidden>Restart</button>
         </div>
       </div>
+      <p id="daemon-note" class="hint warn" hidden></p>
     </section>
 
     <section class="card" id="convo" hidden>
@@ -116,8 +117,8 @@
   <p id="boot-error" class="status error" hidden></p>
 
   <script type="module">
-    // One exact SDK version. It shares a protocol with the robot's daemon,
-    // so bump it together with a test on a robot.
+    // One exact SDK version, moved by .github/sdk-update/propose.sh. It shares
+    // a protocol with the robot's daemon.
     const SDK = "https://cdn.jsdelivr.net/npm/@pollen-robotics/reachy-mini-sdk@1.14.0";
     const APP = "fast_body";
 
@@ -786,6 +787,19 @@
         disarm();
         forget({ all: true }, e.currentTarget);
       };
+
+      // ==== daemon version ===============================================
+      // The SDK and the daemon are released together under one version. Say
+      // so when the robot's daemon is older than the SDK this page loads.
+      const parts = (v) => /^v?(\d+)\.(\d+)\.(\d+)/.exec(v ?? "")?.slice(1).map(Number);
+      reachy.getVersion().then((daemon) => {
+        const have = parts(daemon), want = parts(ReachyMini.version);
+        if (!have || !want) return;
+        const i = have.findIndex((n, k) => n !== want[k]);
+        if (i === -1 || have[i] > want[i]) return;
+        $("daemon-note").textContent = `This robot's daemon is ${have.join(".")} and this page uses SDK ${want.join(".")}. Update the robot if something here does not work.`;
+        $("daemon-note").hidden = false;
+      }).catch(() => {});
 
       // ==== polling and leaving ==========================================
       // apps.status is answered by the daemon itself, so it is cheap to poll.
