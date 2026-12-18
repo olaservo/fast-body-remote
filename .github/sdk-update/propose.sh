@@ -39,6 +39,7 @@ git push -q "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.
 
 # The upstream release notes, with mentions and pull request links in code
 # spans so the pull request notifies no one and adds no backlinks upstream.
+# Headings drop a level to sit under the version heading.
 body=$(mktemp)
 {
   echo "npm has [$package $latest](https://www.npmjs.com/package/$package/v/$latest) and the page has $current. The SDK shares a protocol with the robot's daemon, and ci does not talk to a robot. This merges itself once it has been open for a day with ci passing, and merging deploys the Space. Close it to stop that."
@@ -53,7 +54,8 @@ body=$(mktemp)
     echo
     gh release view "$tag" --repo pollen-robotics/reachy_mini --json body --jq .body |
       sed -E -e 's/(^|[^`[:alnum:]])@([[:alnum:]][[:alnum:]-]*)/\1`@\2`/g' \
-        -e 's#https://github\.com/pollen-robotics/reachy_mini/(pull|issues)/([0-9]+)#`reachy_mini\#\2`#g'
+        -e 's#https://github\.com/pollen-robotics/reachy_mini/(pull|issues)/([0-9]+)#`reachy_mini\#\2`#g' |
+      awk '/^(```|~~~)/ { fence = !fence } !fence && /^#+ / { $0 = "#" $0 } { print }'
   done
 } > "$body"
 url=$(gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
